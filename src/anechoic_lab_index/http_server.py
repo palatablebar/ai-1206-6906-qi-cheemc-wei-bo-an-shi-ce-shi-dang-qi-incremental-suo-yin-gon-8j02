@@ -27,6 +27,14 @@ API_ROUTES: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/vault/rollback", "summary": "Rollback generation pointer to target snapshot"},
     {"method": "POST", "path": "/api/ledger/export", "summary": "Atomically export ledger JSON via os.replace"},
     {"method": "POST", "path": "/api/eval/run", "summary": "Run Recall@K / NDCG@K offline evaluation"},
+    {"method": "POST", "path": "/api/schedule/plan", "summary": "检索预约窗内真能开测的连续工时时段并生成排期单"},
+    {"method": "POST", "path": "/api/schedule/search", "summary": "档期检索别名（同 /api/schedule/plan）"},
+    {"method": "POST", "path": "/api/schedule/publish", "summary": "规划并发布新一版排期单"},
+    {"method": "GET", "path": "/api/schedule/active", "summary": "读取当前生效版本排期单（撤排发布失败时保留上一版）"},
+    {"method": "GET", "path": "/api/schedule/sheet", "summary": "当前排期单别名（同 /api/schedule/active）"},
+    {"method": "POST", "path": "/api/schedule/withdraw", "summary": "提交幂等撤排（同 withdrawal_id 重试只生效一次）"},
+    {"method": "POST", "path": "/api/schedule/revoke", "summary": "撤排别名（同 /api/schedule/withdraw）"},
+    {"method": "POST", "path": "/api/schedule/demo", "summary": "功放中途故障 salvage + 发布失败保留 + 幂等重试演示"},
 )
 
 
@@ -87,6 +95,9 @@ class AnechoicHttpHandler(BaseHTTPRequestHandler):
             summary = self.orchestrator.ledger_service.summarize().to_dict()
             self._send_json(HTTPStatus.OK, {"summary": summary, "receipts": receipts})
             return
+        if path == "/api/schedule/active" or path == "/api/schedule/sheet":
+            self._send_json(HTTPStatus.OK, self.orchestrator.retrieve_schedule())
+            return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "NOT_FOUND", "path": path})
 
     def do_POST(self) -> None:
@@ -98,6 +109,16 @@ class AnechoicHttpHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            post_aliases = {
+                "/api/schedule/search": "/api/schedule/plan",
+                "/api/schedule/query": "/api/schedule/plan",
+                "/api/schedule/slots": "/api/schedule/plan",
+                "/api/schedule/revoke": "/api/schedule/withdraw",
+                "/api/schedule/retry": "/api/schedule/withdraw",
+                "/api/schedule/withdraw/retry": "/api/schedule/withdraw",
+            }
+            path = post_aliases.get(path, path)
+
             if path == "/api/delta/ingest":
                 result = self.orchestrator.ingest_and_publish(
                     events=list(body.get("events", [])),
@@ -192,6 +213,28 @@ class AnechoicHttpHandler(BaseHTTPRequestHandler):
                     k=int(body.get("k", 5)),
                 )
                 self._send_json(HTTPStatus.OK, summary)
+                return
+
+            if path == "/api/schedule/plan":
+                self._send_json(HTTPStatus.OK, self.orchestrator.plan_schedule(body))
+                return
+
+            if path == "/api/schedule/publish":
+                self._send_json(HTTPStatus.OK, self.orchestrator.publish_schedule(body))
+                return
+
+            if path == "/api/schedule/withdraw":
+                result = self.orchestrator.withdraw_schedule(body)
+                status_code = HTTPStatus.OK if result.get("status") != "FAILED" else HTTPStatus.BAD_GATEWAY
+                self._send_json(status_code, result)
+                return
+
+            if path == "/api/schedule/demo":
+                scenario = body.get("scenario_path")
+                self._send_json(
+                    HTTPStatus.OK,
+                    self.orchestrator.run_schedule_demo(scenario_path=scenario),
+                )
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "NOT_FOUND", "path": path})

@@ -295,3 +295,31 @@ class ChamberSlotSearchService:
         )
         self._query_cache[cache_key] = response
         return response
+
+    # ------------------------------------------------------------------
+    # Booking-window continuous-work planning (schedule_planner delegation)
+    # ------------------------------------------------------------------
+
+    def _schedule_planner(self):
+        """Lazily build the schedule planner sharing this search service's fault revoker."""
+        from anechoic_lab_index.schedule_planner.service import SchedulePlannerService
+
+        return SchedulePlannerService(revoker=self.revoker_service)
+
+    def plan_schedule(self, request: Any):
+        """Plan truly-startable continuous test blocks inside a booking window."""
+        return self._schedule_planner().plan(request)
+
+    def search_schedule_slots(self, request: Any):
+        """Alias of :meth:`plan_schedule` for the 暗室档期检索 entrypoint."""
+        return self.plan_schedule(request)
+
+    def search_bookable_slots(self, request: Any):
+        """Alias of :meth:`plan_schedule` for the bookable-slot retrieval entrypoint."""
+        return self.plan_schedule(request)
+
+    def search_bookable_windows(self, request: Any):
+        return self.plan_schedule(request)
+
+    def retrieve_bookable_slots(self, request: Any):
+        return self.plan_schedule(request)

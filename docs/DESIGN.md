@@ -18,6 +18,7 @@
 | `chamber_gen_vault` | 世代指针推进/回退、SQLite WAL 乐观锁提交与配置哈希广播失效 | `CLI rollback` / `POST /api/vault/commit` | `src/anechoic_lab_index/chamber_gen_vault/service.py` | `tests/test_chamber_gen_vault.py` |
 | `emc_publish_ledger` | 发布/撤排/回滚凭证台账记录与 `os.replace` 原子 JSON 导出 | `GET /api/ledger/receipts` / `POST /api/ledger/export` | `src/anechoic_lab_index/emc_publish_ledger/service.py` | `tests/test_emc_publish_ledger.py` |
 | `emc_search_eval` | Recall@K / NDCG@K 离线评测与零相关集/空命中除零安全处理 | `CLI eval` / `POST /api/eval/run` | `src/anechoic_lab_index/emc_search_eval/service.py` | `tests/test_emc_search_eval.py` |
+| `schedule_planner` | 预约窗内连续工时可开测时段检索、整车换装硬约束与 KEEP/SHIFT/HOLD 改时决策、排期单起止、版本化撤排发布失败保留上一版与 withdrawal_id 幂等重试 | `CLI schedule-plan/schedule-withdraw/schedule-demo` / `POST /api/schedule/plan`、`/api/schedule/withdraw` | `src/anechoic_lab_index/schedule_planner/service.py` | `tests/test_schedule_planner.py`、`tests/test_schedule_e2e.py` |
 
 ## 3. 关键边界条件与防错设计
 
@@ -31,6 +32,8 @@
 | 动态拼批填充污染单条得分 | 批内统计或填充行改变目标暗室的适配分 | 推理阶段锁定校准基线统计量并按有效掩码逐条独立计算 | `src/anechoic_lab_index/test_fit_calibrator/service.py` | `tests/test_test_fit_calibrator.py::TestTestFitCalibrator::test_batch_invariance_with_padding` |
 | 配置变更后沿用旧索引与台账缓存 | 策略更新后仍返回陈旧世代位图、搜索计划或台账摘要 | 世代与策略变更时计算 SHA-256 `config_hash` 并广播失效三个下游模块缓存 | `src/anechoic_lab_index/chamber_gen_vault/service.py` | `tests/test_chamber_gen_vault.py::TestChamberGenVault::test_config_hash_broadcast_invalidation` |
 | 查询无相关暗室或检索返回空集 | `Recall@K` 与 `NDCG@K` 计算出现 `0/0` 异常中断 | 显式区分零相关集、空命中与全零增益状态码，安全返回 `0.0` 并计入空桶统计 | `src/anechoic_lab_index/emc_search_eval/service.py` | `tests/test_emc_search_eval.py::TestEmcSearchEval::test_zero_division_empty_relevant_and_empty_hits` |
+| 功放中途故障切碎原排期，盲目改时打乱已约整车换装 | 把窗外档期或与故障/换装重叠的块当作可开测；或挪到破坏换装衔接的时间 | 预约窗内按连续工时枚举半开可行块，故障墓碑与换装窗均为硬阻塞；原块可行即 `KEEP`，否则按就近原则 `SHIFT`，严格衔接策略下无兼容改时则 `HOLD`；窗外候选排序前剔除 | `src/anechoic_lab_index/schedule_planner/service.py` | `tests/test_schedule_planner.py::TestPlannerKeepShiftDecision::test_mid_fault_salvages_later_continuous_slot_and_shifts` |
+| 撤排发布中途失败 / 同一撤排重复重试 | 失败后检索读到半截新排期或旧版丢失；重试产生重复墓碑与重复版本 | 版本指针在发布闸门成功后才原子切换，失败回滚墓碑快照并保留上一版 sheet；`withdrawal_id` 完成台账短路重放，同一次撤排只生效一次 | `src/anechoic_lab_index/schedule_planner/service.py` | `tests/test_schedule_planner.py::TestIdempotentWithdrawal::test_failed_publish_retains_previous_sheet_and_retry_applies_once` |
 
 ## 4. 核心一致性与工程不变式
 
@@ -38,6 +41,7 @@
 - **配置指纹传播一致性**：策略参数、频段掩码权重或活动墓碑变化均触发 `config_hash` 重算，并即时通知 `band_shield_bitmap`、`chamber_slot_search` 与 `emc_publish_ledger` 清除过期缓存。
 - **批不变性与顺序不变性**：无论单条请求还是含填充的混合批次，同一暗室候选在相同校准基线下输出分数严格一致；增量流中的别名等价归并结果与输入事件排列顺序无关。
 - **幂等重放与凭证不可抵赖**：重复投递相同 `event_id` 与负载摘要的增量事件不会重复修改位图或台账；台账导出先写入同目录临时文件并执行 `fsync` + `os.replace`，防止半截 JSON 文件出现。
+- **排期版本保留与撤排 exactly-once**：排期单版本只在发布闸门成功后切换活跃指针，失败时检索仍命中上一版；同一 `withdrawal_id` 的撤排首次成功后，任何重试都返回同一结果的重放视图，不产生第二个墓碑、版本或凭证。
 
 ## 5. 当前范围与运行边界
 

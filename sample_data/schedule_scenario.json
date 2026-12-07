@@ -1,0 +1,138 @@
+{
+  "scenario_id": "SCHED-SOLO-2611",
+  "title": "暗室档期检索：功放中途故障后的可开测时段、整车换装约束改时与撤排版本幂等",
+  "time_convention": "UTC 整数分钟，半开区间 [start_min, end_min)；480=08:00，600=10:00，780=13:00，840=14:00，1080=18:00",
+  "chamber_id": "ALSE-10M-A1",
+  "baseline_request": {
+    "request_id": "SCHED-ORDER-EV-X1",
+    "chamber_id": "ALSE-10M-A1",
+    "window_start": 480,
+    "window_end": 1080,
+    "duration_min": 180,
+    "planned_start_min": 600,
+    "candidate_slots": [[480, 600], [600, 780], [780, 960], [960, 1080], [1140, 1260]],
+    "changeovers": [
+      {
+        "changeover_id": "CO-EVX1-IN",
+        "chamber_id": "ALSE-10M-A1",
+        "start_min": 540,
+        "end_min": 600,
+        "vehicle_id": "EV-X1",
+        "changeover_kind": "WHOLE_VEHICLE",
+        "note": "已约整车换装：EV-X1 驶入暗室并完成接线 [09:00,10:00)，10:00 准点开测"
+      },
+      {
+        "changeover_id": "CO-EVX2-OUT",
+        "chamber_id": "ALSE-10M-A1",
+        "start_min": 780,
+        "end_min": 840,
+        "vehicle_id": "EV-X2",
+        "changeover_kind": "WHOLE_VEHICLE",
+        "note": "已约整车换装：EV-X1 退场、EV-X2 就位 [13:00,14:00)，不可挪动"
+      }
+    ],
+    "top_k": 10
+  },
+  "fault_event": {
+    "tombstone_id": "TS-PA-20261207-MID",
+    "chamber_id": "ALSE-10M-A1",
+    "amp_unit": "PA-KU-02",
+    "start_min": 660,
+    "end_min": 720,
+    "reason_code": "AMP_PA_FAULT",
+    "severity": "CRITICAL",
+    "active": true,
+    "note": "Ku 波段功放中途驻波比保护停机，故障重叠原排期 [10:00,13:00) 中的 [11:00,12:00)"
+  },
+  "recovery_request": {
+    "request_id": "SCHED-ORDER-EV-X1",
+    "chamber_id": "ALSE-10M-A1",
+    "window_start": 480,
+    "window_end": 1080,
+    "duration_min": 180,
+    "planned_start_min": 600,
+    "candidate_slots": [[480, 600], [600, 780], [780, 960], [960, 1080], [1140, 1260]],
+    "changeovers": [
+      {
+        "changeover_id": "CO-EVX1-IN",
+        "chamber_id": "ALSE-10M-A1",
+        "start_min": 540,
+        "end_min": 600,
+        "vehicle_id": "EV-X1",
+        "changeover_kind": "WHOLE_VEHICLE",
+        "note": "已约整车换装 [09:00,10:00)"
+      },
+      {
+        "changeover_id": "CO-EVX2-OUT",
+        "chamber_id": "ALSE-10M-A1",
+        "start_min": 780,
+        "end_min": 840,
+        "vehicle_id": "EV-X2",
+        "changeover_kind": "WHOLE_VEHICLE",
+        "note": "已约整车换装 [13:00,14:00)"
+      }
+    ],
+    "faults": [
+      {
+        "tombstone_id": "TS-PA-20261207-MID",
+        "chamber_id": "ALSE-10M-A1",
+        "start_min": 660,
+        "end_min": 720,
+        "reason_code": "AMP_PA_FAULT",
+        "active": true
+      }
+    ],
+    "top_k": 10
+  },
+  "withdrawal": {
+    "withdrawal_id": "WD-20261207-EVX1-01",
+    "chamber_id": "ALSE-10M-A1",
+    "reason_code": "AMP_PA_FAULT",
+    "sheet_id": "SHEET-SCHED-ORDER-EV-X1",
+    "note": "功放中途故障撤排发布（同一撤排单号重试只生效一次）",
+    "fault": {
+      "tombstone_id": "TS-PA-20261207-MID",
+      "chamber_id": "ALSE-10M-A1",
+      "amp_unit": "PA-KU-02",
+      "start_min": 660,
+      "end_min": 720,
+      "reason_code": "AMP_PA_FAULT",
+      "severity": "CRITICAL",
+      "active": true
+    },
+    "request": {
+      "request_id": "SCHED-ORDER-EV-X1",
+      "chamber_id": "ALSE-10M-A1",
+      "window_start": 480,
+      "window_end": 1080,
+      "duration_min": 180,
+      "planned_start_min": 600,
+      "candidate_slots": [[480, 600], [600, 780], [780, 960], [960, 1080], [1140, 1260]],
+      "changeovers": [
+        {
+          "changeover_id": "CO-EVX1-IN",
+          "chamber_id": "ALSE-10M-A1",
+          "start_min": 540,
+          "end_min": 600,
+          "vehicle_id": "EV-X1"
+        },
+        {
+          "changeover_id": "CO-EVX2-OUT",
+          "chamber_id": "ALSE-10M-A1",
+          "start_min": 780,
+          "end_min": 840,
+          "vehicle_id": "EV-X2"
+        }
+      ],
+      "top_k": 10
+    }
+  },
+  "expected": {
+    "baseline_decision": "KEEP",
+    "baseline_line": [600, 780],
+    "fault_decision": "SHIFT",
+    "salvage_line": [840, 1020],
+    "shift_min": 240,
+    "excluded_out_of_window": [[1140, 1260]]
+  }
+}

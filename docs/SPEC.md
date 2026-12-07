@@ -50,3 +50,18 @@
 | `STALE_GENERATION` | `chamber_gen_vault` | 提交或回滚传入的 `expected_generation` 落后于当前生效世代 |
 | `ROLLBACK_TARGET_NOT_FOUND` | `chamber_gen_vault` | 回滚目标世代不存在或已被清理 |
 | `EMPTY_RELEVANT` / `EMPTY_RETRIEVED` | `emc_search_eval` | 评测查询无相关暗室或检索结果集为空 |
+
+## 4. 预约窗排期检索、换装改时与幂等撤排契约 (`schedule_planner`)
+
+- **输入请求 `SchedulePlanRequest`**：`chamber_id`、`window_start/window_end`（预约窗，整数分钟半开 `[ws, we)`，必须 `ws < we`，否则 `SchedulePlanError(INVALID_WINDOW)`）、`duration_min`（所需连续工时，必须 > 0，否则 `INVALID_DURATION`）、可选 `planned_start_min`（已约排期的开测时间）、`proposed_start_min`（拟改时间）、`candidate_slots`（既有档期）、`changeovers`（已约整车换装窗 `ChangeoverArrangement`）、`faults`/`extra_blockers`/`occupied_slots`。字典入参兼容 `booking_window_start`、`required_continuous_minutes`、`planned_start`、`changeover_windows` 等别名。
+- **可开测判定**：长度 `duration_min` 的连续测试块 `[s, s+duration_min)` 必须 (a) 完全落在预约窗内（`ws <= s` 且 `s+duration_min <= we`）；(b) 与全部硬阻塞半开不重叠——阻塞来源为 `AmpFaultRevokerService.active_tombstones` 与请求内 `active=true` 的故障段（**已生效故障的重叠段不排**，`active=false`/零长度故障不拦截）、`ChangeoverArrangement` 整车换装窗、`occupied_slots` 与 `extra_blockers`。相邻区间 `[a,e)` 与 `[e,b)` 不算冲突。
+- **排序与窗外剔除**：候选按 `(与 planned_start 的距离, start_min, slot_id)` 升序（`ranking="EARLIEST"` 时按 `start_min`），赋 `rank` 并按 `top_k` 截断。与预约窗完全不相交的候选档期（`ce <= ws` 或 `cs >= we`）进入 `rejected_candidates` 且原因码 `OUTSIDE_BOOKING_WINDOW`，**不参与排序**；任何返回条目都保证在窗内且无阻塞重叠。
+- **改时决策 `ScheduleDecision`**：
+  - 原块 `[planned_start, planned_start+duration)` 可行 → `KEEP` / `KEEP_ORIGINAL_START`，排期单起止保持原开测时间（默认优先，避免打乱已约整车换装）；
+  - 原块被生效故障/换装/占用阻断且存在可行段、`allow_shift=true` → `SHIFT` / `RESCHEDULED_SHIFT_START`，推荐排序第一的最近可行起点，输出 `shift_min`（带正负）与新起止；
+  - `changeover_policy="preserve_adjacency"` 时仅接受保持原换装衔接（同一 `changeover_id` 的 `end==start` 或 `start==end` 邻接关系）的改时，否则 `HOLD` / `CHANGEOVER_ARRANGEMENT_LOCKED`；
+  - 无任何满足连续工时的可行段 → `NONE` / `NO_FEASIBLE_CONTINUOUS_SLOT`（或更具体的 `ACTIVE_FAULT_OVERLAP`/`CHANGEOVER_CONFLICT`/`INSUFFICIENT_CONTINUOUS_TIME`/`OUTSIDE_BOOKING_WINDOW`）。
+- **排期单 `ScheduleSheet`**：含 `sheet_id`、`version`、`config_hash`、预约窗、`duration_min`、`entries`（`ScheduleEntry` 列表，每条同时给出 `start_min/end_min` 与 `start/end` 的 `HH:MM` 标签、`rank/score/anchor/shifted/distance_min/blocker_ids`）、`decision`、`rejected_candidates`；`to_dict()` 同时提供 `lines` 与 `recommended` 视图，排期单起止必须写清。
+- **版本发布与失败保留**：`ScheduleVersionStore.publish(sheet, withdrawal_id=...)` 先执行发布闸门（`PublishFailureGate` 或任意可调用对象，可注入失败），闸门抛错时不分配新版本、不移动活跃指针；成功后才原子写入 `versions[new_version]` 并切换 `active_version`。检索 `ScheduleWithdrawalService.retrieve()/active_sheet()/search()` 始终返回当前活跃已发布排期单，因此**撤排发布失败后检索保留上一版排期**。
+- **幂等撤排**：`ScheduleWithdrawalCommand.withdrawal_id`（缺省时由故障 `tombstone_id` 派生 `WD-<tombstone_id>`）为同一次撤排的幂等键。首次成功执行注册故障墓碑→重排→发布新版本并记录 `WithdrawalResult(status=WITHDRAWAL_APPLIED, applied_once=True)`；同一 `withdrawal_id` 的后续重试直接返回 `status=WITHDRAWAL_ALREADY_APPLIED, replay=True, applied_once=False`，不重复注册墓碑、不递增版本、不追加凭证。首次发布失败时回滚墓碑快照且不写完成记录，允许同一撤排重试并只生效一次；失败结果为 `status="FAILED", reason_code=SCHEDULE_PUBLISH_FAILED`，`raise_on_failure=true` 时改为抛出 `SchedulePublishError`。
+- **HTTP/CLI 入口**：`POST /api/schedule/plan`（纯规划）、`POST /api/schedule/publish`、`GET /api/schedule/active`、`POST /api/schedule/withdraw`（失败返回 502 且体含 `status=FAILED` 与上一版 `sheet`）、`POST /api/schedule/demo`；CLI 为 `schedule-plan` / `schedule-publish` / `schedule-active` / `schedule-withdraw` / `schedule-demo`。`anechoic_lab_index.schedule_planner` 为规范包，并提供 `schedule`、`schedule_search`、`schedule_sheet`、`chamber_schedule`、`schedule_withdrawal` 等兼容别名包（`.service`/`.contracts` 指向同一实现）。

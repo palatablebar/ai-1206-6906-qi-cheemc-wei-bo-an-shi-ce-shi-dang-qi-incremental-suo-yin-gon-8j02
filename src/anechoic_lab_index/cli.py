@@ -79,6 +79,24 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--k", type=int, default=5)
     p_eval.add_argument("--json", action="store_true")
 
+    p_splan = sub.add_parser("schedule-plan", help="检索预约窗内真能开测的时段并输出排期单")
+    p_splan.add_argument("--file", required=True, help="Path to schedule request JSON file")
+    p_splan.add_argument("--json", action="store_true")
+
+    p_spub = sub.add_parser("schedule-publish", help="规划并发布新一版排期单")
+    p_spub.add_argument("--file", required=True, help="Path to schedule request JSON file")
+    p_spub.add_argument("--json", action="store_true")
+
+    p_sactive = sub.add_parser("schedule-active", help="读取当前生效版本排期单")
+    p_sactive.add_argument("--json", action="store_true")
+
+    p_swdr = sub.add_parser("schedule-withdraw", help="提交幂等撤排（同 withdrawal_id 重试只生效一次）")
+    p_swdr.add_argument("--file", required=True, help="Path to withdrawal command JSON file")
+    p_swdr.add_argument("--json", action="store_true")
+
+    p_sdemo = sub.add_parser("schedule-demo", help="功放故障 salvage、发布失败保留与幂等撤排演示")
+    p_sdemo.add_argument("--json", action="store_true")
+
     p_srv = sub.add_parser("serve", help="Run HTTP JSON server")
     p_srv.add_argument("--host", default="0.0.0.0")
     p_srv.add_argument("--port", type=int, default=8000)
@@ -140,6 +158,43 @@ def main(argv: list[str] | None = None) -> int:
         doc = json.loads(Path(args.file).read_text(encoding="utf-8"))
         res = orch.evaluate_sample_queries(queries_payload=doc.get("queries", []), k=args.k)
         _print_output(res, as_json=args.json)
+        return 0
+
+    if args.command == "schedule-plan":
+        doc = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        if isinstance(doc, dict):
+            payload = (
+                doc.get("request")
+                or doc.get("recovery_request")
+                or doc.get("baseline_request")
+                or doc
+            )
+        else:
+            payload = doc
+        _print_output(orch.plan_schedule(payload), as_json=args.json)
+        return 0
+
+    if args.command == "schedule-publish":
+        doc = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        if isinstance(doc, dict):
+            payload = doc.get("baseline_request") or doc.get("request") or doc
+        else:
+            payload = doc
+        _print_output(orch.publish_schedule(payload), as_json=args.json)
+        return 0
+
+    if args.command == "schedule-active":
+        _print_output(orch.retrieve_schedule(), as_json=args.json)
+        return 0
+
+    if args.command == "schedule-withdraw":
+        doc = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        payload = doc.get("withdrawal", doc) if isinstance(doc, dict) else doc
+        _print_output(orch.withdraw_schedule(payload), as_json=args.json)
+        return 0
+
+    if args.command == "schedule-demo":
+        _print_output(orch.run_schedule_demo(), as_json=args.json)
         return 0
 
     if args.command == "serve":

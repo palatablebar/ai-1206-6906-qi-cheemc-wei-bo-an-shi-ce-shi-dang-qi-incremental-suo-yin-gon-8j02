@@ -14,6 +14,8 @@
 - **世代快照控制与配置广播失效**（`chamber_gen_vault`）：SQLite WAL `BEGIN IMMEDIATE` 乐观锁版本提交与回滚，配置变更时通过 `config_hash` 广播失效下游索引、搜索与台账缓存。
 - **凭证台账与原子导出**（`emc_publish_ledger`）：记录发布、撤排、回滚凭证序列并通过临时文件加 `os.replace` 原子导出 JSON 凭证包。
 - **离线检索评测**（`emc_search_eval`）：计算 Recall@K 与 NDCG@K，显式区分零相关集、空命中集与全零增益边界。
+- **预约窗档期检索与换装约束改时**（`schedule_planner`）：在预约窗 `[window_start, window_end)` 内按所需连续工时枚举真能开测的半开时段，叠加已生效功放故障墓碑与已约整车换装窗硬约束；原开测时段可行则 `KEEP` 不改时，受阻时按“就近原开测时间 + 连续工时 + 换装衔接”给出 `SHIFT` 排期单（起止同时输出整数分钟与 `HH:MM`），无连续可行段则 `NONE`/`HOLD`。预约窗外档期在排序前剔除，已失效故障不参与拦截。
+- **排期版本与幂等撤排**（`schedule_planner`）：`ScheduleVersionStore` 以原子指针切换发布排期单世代，撤排发布闸门失败时指针不前进、检索始终保留上一版排期；`withdrawal_id` 为幂等键，同一撤排重试只生效一次（重复调用返回 `WITHDRAWAL_ALREADY_APPLIED`，不重复写墓碑/版本/凭证）。
 
 ## 目录结构
 
@@ -36,6 +38,12 @@ PYTHONPATH=src python3 -m anechoic_lab_index.cli demo --json
 
 # 运行脏数据、功放故障撤排与世代回滚演示
 PYTHONPATH=src python3 -m anechoic_lab_index.cli degraded --json
+
+# 预约窗档期检索、换装约束改时、撤排发布失败保留上一版与幂等重试演示
+PYTHONPATH=src python3 -m anechoic_lab_index.cli schedule-demo --json
+
+# 对排期请求 JSON 输出排期单（可直接用 sample_data/schedule_scenario.json）
+PYTHONPATH=src python3 -m anechoic_lab_index.cli schedule-plan --file sample_data/schedule_scenario.json --json
 
 # 启动纯标准库 HTTP JSON 服务（默认 0.0.0.0:8000）
 PYTHONPATH=src python3 -m anechoic_lab_index.http_server --host 0.0.0.0 --port 8000

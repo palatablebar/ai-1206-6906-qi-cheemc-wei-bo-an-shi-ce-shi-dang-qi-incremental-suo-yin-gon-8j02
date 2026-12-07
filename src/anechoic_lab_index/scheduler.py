@@ -16,6 +16,12 @@ from .chamber_slot_search.service import ChamberSlotSearchService
 from .emc_delta_stream.service import BandAliasResolver, EmcDeltaStreamService
 from .emc_publish_ledger.service import EmcPublishLedgerService
 from .emc_search_eval.service import EmcSearchEvalService
+from .schedule_planner.contracts import PublishFailureGate, ScheduleWithdrawalCommand
+from .schedule_planner.service import (
+    SchedulePlannerService,
+    ScheduleVersionStore,
+    ScheduleWithdrawalService,
+)
 from .test_fit_calibrator.service import TestFitCalibratorService
 from .wal_store import SQLiteWalStore
 
@@ -70,6 +76,16 @@ class AnechoicLabOrchestrator:
             },
         )
         self.evaluator = EmcSearchEvalService(default_k=5)
+        # Booking-window schedule retrieval, changeover-aware shift decisions and
+        # versioned idempotent withdrawal publication (排期单 / 撤排).
+        self.schedule_planner = SchedulePlannerService(revoker=self.revoker_service)
+        self.schedule_store = ScheduleVersionStore()
+        self.schedule_service = ScheduleWithdrawalService(
+            planner=self.schedule_planner,
+            revoker=self.revoker_service,
+            store=self.schedule_store,
+            ledger=self.ledger_service,
+        )
         self._active_segment: BitmapSegment | None = None
         self._bootstrap_if_empty()
 
@@ -294,6 +310,117 @@ class AnechoicLabOrchestrator:
             responses.append(self.search_service.search(self.active_segment, query))
         summary = self.evaluator.evaluate_search_responses(responses, ground_truth=ground_truth, k=k)
         return summary.to_dict()
+
+    # ------------------------------------------------------------------
+    # Booking-window schedule retrieval / 排期单 / idempotent 撤排
+    # ------------------------------------------------------------------
+
+    def plan_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Pure schedule planning: return the ranked 排期单 with explicit start/end lines."""
+        sheet = self.schedule_planner.plan(payload)
+        return sheet.to_dict()
+
+    # Backward/alternate entry names for the same retrieval capability.
+    search_schedule_slots = plan_schedule
+    schedule_search = plan_schedule
+    retrieve_bookable_slots = plan_schedule
+
+    def publish_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Plan and publish the initial schedule sheet version."""
+        sheet = self.schedule_service.publish_initial(payload)
+        return sheet.to_dict()
+
+    def retrieve_schedule(self) -> dict[str, Any]:
+        """Retrieve the currently published 排期单 version (failed 撤排 never swaps it)."""
+        sheet = self.schedule_service.retrieve()
+        return {
+            "active": sheet is not None,
+            "active_version": self.schedule_store.active_version,
+            "sheet": sheet.to_dict() if sheet is not None else None,
+        }
+
+    def get_active_schedule(self) -> dict[str, Any]:
+        return self.retrieve_schedule()
+
+    def withdraw_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Submit a 撤排 with an idempotency key; a failed publish retains the previous sheet."""
+        result = self.schedule_service.withdraw(payload)
+        return result.to_dict()
+
+    def revoke_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.withdraw_schedule(payload)
+
+    def retry_schedule_withdrawal(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Retry the same logical 撤排 (same withdrawal_id); it takes effect at most once."""
+        cmd = ScheduleWithdrawalCommand.from_dict(payload)
+        result = self.schedule_service.replay(cmd.withdrawal_id, cmd)
+        return result.to_dict()
+
+    # Additional descriptive aliases for the schedule retrieval / withdrawal surface.
+    def search_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.plan_schedule(payload)
+
+    def find_bookable_slots(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.plan_schedule(payload)
+
+    def create_schedule_sheet(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.publish_schedule(payload)
+
+    def submit_withdrawal(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.withdraw_schedule(payload)
+
+    def cancel_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.withdraw_schedule(payload)
+
+    def schedule_sheet(self) -> dict[str, Any]:
+        return self.retrieve_schedule()
+
+    def run_schedule_demo(self, scenario_path: str | Path | None = None) -> dict[str, Any]:
+        """Walk the PA mid-fault salvage story: baseline keep -> fault shift -> failed publish
+        retention -> idempotent retry -> replay no-op, using sample_data/schedule_scenario.json."""
+        path = Path(scenario_path or (self.sample_dir / "schedule_scenario.json"))
+        doc = self._load_json(path, default={})
+        baseline_req = doc.get("baseline_request", {})
+        recovery_req = doc.get("recovery_request", {})
+        withdrawal_cmd = dict(doc.get("withdrawal", {}))
+        wid = withdrawal_cmd.get("withdrawal_id", "WD-DEMO")
+
+        # A dedicated gate attached to this orchestrator's schedule store.
+        gate = PublishFailureGate().fail_for(wid, times=1)
+        self.schedule_store.set_gate(gate)
+
+        baseline = self.schedule_service.publish_initial(baseline_req)
+        baseline_view = baseline.to_dict()
+        during_fault = self.schedule_planner.plan(recovery_req).to_dict()
+
+        failed = self.schedule_service.withdraw(withdrawal_cmd)
+        failed_view = failed.to_dict()
+        retained = self.schedule_service.retrieve()
+        retained_view = retained.to_dict() if retained is not None else None
+
+        # Clear the injected failure and retry the SAME withdrawal id.
+        self.schedule_store.set_gate(None)
+        retried = self.schedule_service.withdraw(withdrawal_cmd)
+        retried_view = retried.to_dict()
+        replayed = self.schedule_service.withdraw(withdrawal_cmd)
+        replayed_view = replayed.to_dict()
+        final_sheet = self.schedule_service.retrieve()
+
+        return {
+            "mode": "schedule",
+            "scenario_id": doc.get("scenario_id"),
+            "expected": doc.get("expected", {}),
+            "baseline_sheet": baseline_view,
+            "plan_during_fault": during_fault,
+            "withdrawal_failed_attempt": failed_view,
+            "retained_sheet_after_failure": retained_view,
+            "withdrawal_retry": retried_view,
+            "withdrawal_replay": replayed_view,
+            "final_active_version": self.schedule_store.active_version,
+            "final_sheet": final_sheet.to_dict() if final_sheet is not None else None,
+            "tombstones": self.revoker_service.export_tombstones_dicts(),
+            "idempotent_withdrawal_ids": self.schedule_service.completed_withdrawal_ids(),
+        }
 
     def run_demo(self) -> dict[str, Any]:
         delta_doc = self._load_json(self.sample_dir / "emc_delta_events.json", default={"events": []})
